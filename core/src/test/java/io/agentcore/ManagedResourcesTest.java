@@ -2,24 +2,46 @@ package io.agentcore;
 
 import com.sun.net.httpserver.HttpServer;
 import io.agentcore.auth.AccessKeyCredential;
+import io.modelcontextprotocol.spec.McpSchema;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ManagedResourcesTest {
     @TempDir Path directory;
-    @Test void resolvesNamedResourcesOnceAndUsesTheirActualGatewayRoutes() throws Exception {
+    @ParameterizedTest
+    @CsvSource({
+        "DIRECT_PROXY,,,,false",
+        "DIRECT_PROXY,modern,SUCCESS,legacy,true",
+        "CODE_PACKAGE,legacy,SUCCESS,modern,true",
+        "CODE_PACKAGE,modern,SUCCESS,legacy,false",
+        "CODE_PACKAGE,legacy,FAILED,modern,false",
+        "CODE_PACKAGE,modern,SUCCESS,auto,true",
+        "CODE_PACKAGE,modern,,,true"
+    })
+    void resolvesNamedResourcesOnceAndUsesTheirActualGatewayRoutes(
+            String type, String saved, String status, String actual, boolean modern) throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var serverInfo = new HashMap<String, Object>(Map.of("name", "mcp-fixture", "mcpServerId", "mcp-id", "type", type));
+        if (saved != null) serverInfo.put("backendMcpProtocol", saved);
+        if (status != null) {
+            serverInfo.put("originProtocolVersion", "2025-03-26");
+            serverInfo.put("originProbe", Map.of("lastResult", Map.of("status", status,
+                "actualConfiguration", Map.of("backendMcpProtocol", actual))));
+        }
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         String base = "http://127.0.0.1:" + server.getAddress().getPort();
         var operations = new CopyOnWriteArrayList<String>(); var gatewayPaths = new CopyOnWriteArrayList<String>();
@@ -37,7 +59,7 @@ class ManagedResourcesTest {
                     case "ListModelConnections" -> Map.of("items", List.of(Map.of("name", "model-fixture", "connectionId", "mc-fixture", "protocol", "openai/v1")));
                     case "ListModels" -> Map.of("items", List.of(Map.of("modelName", "model-wire", "modelId", "model-id", "maxTokens", 8192,
                         "contextSize", 32768, "capabilities", Map.of("toolCalls", true, "vision", false))));
-                    case "ListMcps" -> Map.of("items", List.of(Map.of("name", "mcp-fixture", "mcpServerId", "mcp-id")));
+                    case "ListMcps" -> Map.of("items", List.of(serverInfo));
                     case "GetSkillDetail" -> Map.of("data", Map.of("labels", Map.of("latest", "v1")));
                     case "DownloadSkillVersionViaOss" -> Map.of("data", base + "/archive?Signature=fixture");
                     case "ListCredentials" -> Map.of("items", List.of(Map.of("name", "outside", "credentialType", "mcpHeader", "resourceScope", "SPECIFIED", "resourceRefs", List.of())));
@@ -56,6 +78,17 @@ class ManagedResourcesTest {
                 } else {
                     assertEquals("/mcp-servers/mcp-id", path); assertEquals("fixture", exchange.getRequestHeaders().getFirst("X-App"));
                     if (request.get("id") == null) { exchange.sendResponseHeaders(202, -1); exchange.close(); return; }
+                    var headers = exchange.getRequestHeaders();
+                    String method = request.get("method").toString();
+                    calls.add(method);
+                    if (modern && !calls.contains("initialize")) {
+                        var params = Json.object(request.get("params"));
+                        assertEquals("2026-07-28", Json.object(params.get("_meta")).get("io.modelcontextprotocol/protocolVersion"));
+                        assertEquals("2026-07-28", headers.getFirst("MCP-Protocol-Version"));
+                        assertEquals(method, headers.getFirst("Mcp-Method"));
+                        assertEquals(params.get("name"), headers.getFirst("Mcp-Name"));
+                        if (method.equals("tools/call")) assertEquals("one", headers.getFirst("X-Call"));
+                    }
                     response = Map.of("jsonrpc", "2.0", "id", request.get("id"), "result", StdioMcpFixture.result(request));
                 }
             }
@@ -80,7 +113,11 @@ class ManagedResourcesTest {
             for (int i = 0; i < 2; i++) model.completion(List.of(Map.of("role", "user", "content", "hi"))).block(Duration.ofSeconds(5));
             var mcp = core.mcp("mcp-fixture", null, Map.of("X-App", "fixture")).block(Duration.ofSeconds(5));
             assertEquals("echo", mcp.listTools().block(Duration.ofSeconds(5)).get(0).name());
-            assertFalse(mcp.callTool("echo", Map.of()).block(Duration.ofSeconds(5)).isError());
+            var result = mcp.callTool("echo", Map.of(), Map.of("X-Call", "one")).block(Duration.ofSeconds(5));
+            assertFalse(result.isError());
+            assertEquals("echoed", ((McpSchema.TextContent) result.content().get(0)).text());
+            assertEquals(!modern, calls.contains("initialize"));
+            assertEquals(1, calls.stream().filter("tools/call"::equals).count());
             var pair = reactor.core.publisher.Mono.zip(core.skills().load("skill-fixture"), core.skills().load("skill-fixture")).block(Duration.ofSeconds(5));
             var skill = pair.getT1(); assertSame(skill, pair.getT2());
             assertEquals("v1", skill.version()); assertEquals("# Fixture", skill.instruction()); materialized = skill.root();

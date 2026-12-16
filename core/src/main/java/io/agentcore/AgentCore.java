@@ -173,8 +173,19 @@ public final class AgentCore implements AutoCloseable {
                 Supplier<Mono<Map<String, String>>> headers = credentialName == null ? () -> Mono.just(Headers.merge(value.headers(), custom))
                     : () -> credentials().forMcp(credentialName, Json.text(item.get("mcpServerId"), "mcpServerId"))
                         .map(credential -> Headers.merge(value.headers(), credential.asHeaders(), custom));
-                return track(MCPClient.platform(url, MCPClient.Transport.STREAMABLE_HTTP, headers));
+                return track(MCPClient.platform(url, MCPClient.Transport.STREAMABLE_HTTP, headers, modernMcp(item)));
             }));
+    }
+    private static boolean modernMcp(Map<String, Object> item) {
+        if ("CODE_PACKAGE".equals(item.get("type"))
+                && item.get("originProbe") instanceof Map<?, ?> probe
+                && probe.get("lastResult") instanceof Map<?, ?> result
+                && "SUCCESS".equals(result.get("status"))
+                && result.get("actualConfiguration") instanceof Map<?, ?> actual) {
+            Object protocol = actual.get("backendMcpProtocol");
+            if ("modern".equals(protocol) || "legacy".equals(protocol)) return "modern".equals(protocol);
+        }
+        return "modern".equals(item.get("backendMcpProtocol"));
     }
     public MCPClient directMcp(URI url, MCPClient.Transport transport, Supplier<Mono<Map<String, String>>> headers) {
         return track(new MCPClient(url, transport, headers));

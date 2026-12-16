@@ -14,6 +14,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import static org.junit.jupiter.api.Assertions.*;
@@ -30,7 +32,9 @@ class McpLifecycleTest {
         assertEquals(1, cleaned.get());
     }
 
-    @Test void managedAccessorSessionsFollowTheCurrentCallerIncludingDiscoveredTools() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void managedAccessorSessionsFollowTheCurrentCallerIncludingDiscoveredTools(boolean modern) throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var executor = java.util.concurrent.Executors.newCachedThreadPool(); server.setExecutor(executor);
         var calls = new java.util.concurrent.CopyOnWriteArrayList<Map<String, String>>();
@@ -41,6 +45,7 @@ class McpLifecycleTest {
                 calls.add(Map.of("wat", String.valueOf(exchange.getRequestHeaders().getFirst("X-AgentCore-Accessor-WAT")),
                     "auth", String.valueOf(exchange.getRequestHeaders().getFirst("Authorization")),
                     "method", String.valueOf(request.get("method")),
+                    "port", String.valueOf(exchange.getRemoteAddress().getPort()),
                     "business", String.valueOf(exchange.getRequestHeaders().getFirst("X-Call")),
                     "session", String.valueOf(exchange.getRequestHeaders().getFirst("Mcp-Session-Id"))));
                 if ("initialize".equals(request.get("method"))) exchange.getResponseHeaders().set("Mcp-Session-Id", java.util.UUID.randomUUID().toString());
@@ -53,7 +58,18 @@ class McpLifecycleTest {
         }); server.start();
         var uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/mcp");
         try (var mcp = MCPClient.platform(uri, MCPClient.Transport.STREAMABLE_HTTP,
-                () -> Mono.just(Map.of("Authorization", "Bearer agent-key")))) {
+                () -> Mono.just(Map.of("Authorization", "Bearer agent-key")), modern)) {
+            if (modern) {
+                for (String wat : List.of("user-d", "user-e")) {
+                    var caller = new io.agentcore.runtime.RequestContext(Map.of("X-AgentCore-Accessor-WAT", wat));
+                    mcp.listTools().contextWrite(context -> context.put(io.agentcore.runtime.RequestContext.class, caller))
+                        .block(Duration.ofSeconds(5));
+                    caller.closeAsync().block(Duration.ofSeconds(5));
+                }
+                assertEquals(List.of("user-d", "user-e"), calls.stream().map(call -> call.get("wat")).toList());
+                assertEquals(1, calls.stream().map(call -> call.get("port")).distinct().count());
+                calls.clear();
+            }
             var scope = new io.agentcore.runtime.RequestContext(Map.of("X-AgentCore-Accessor-WAT", "user-a"));
             var tools = mcp.listTools().contextWrite(context -> context.put(io.agentcore.runtime.RequestContext.class, scope))
                 .block(Duration.ofSeconds(5));
@@ -62,7 +78,7 @@ class McpLifecycleTest {
                 .then().block(Duration.ofSeconds(5));
             mcp.callTool("echo", Map.of()).contextWrite(context -> context.put(io.agentcore.runtime.RequestContext.class, scope))
                 .block(Duration.ofSeconds(5));
-            assertEquals(1, calls.stream().filter(call -> call.get("method").equals("initialize")).count());
+            assertEquals(modern ? 0 : 1, calls.stream().filter(call -> call.get("method").equals("initialize")).count());
             var scopedCalls = calls.stream().filter(call -> call.get("method").equals("tools/call")).toList();
             assertEquals(List.of("first", "null", "second"), scopedCalls.stream().map(call -> call.get("business")).sorted().toList());
             assertEquals(1, scopedCalls.stream().map(call -> call.get("session")).distinct().count());
@@ -76,10 +92,14 @@ class McpLifecycleTest {
             mcp.callTool("echo", Map.of()).block(Duration.ofSeconds(5));
             assertEquals(List.of("null", "user-a", "user-a", "user-a", "user-b", "user-c"), calls.stream()
                 .filter(call -> call.get("method").equals("tools/call")).map(call -> call.get("wat")).sorted().toList());
-            assertEquals(4, calls.stream().filter(call -> call.get("method").equals("initialize")).count());
+            assertEquals(modern ? 0 : 4, calls.stream().filter(call -> call.get("method").equals("initialize")).count());
             assertTrue(calls.stream().allMatch(call -> call.get("auth").equals("Bearer agent-key")));
             assertFalse(new io.agentcore.runtime.RequestContext(Map.of("X-AgentCore-Accessor-WAT", "secret"))
                 .toString().contains("secret"));
+            if (modern) {
+                assertEquals(List.of("null", "user-a", "user-b", "user-c"), calls.stream()
+                    .filter(call -> call.get("method").equals("tools/list")).map(call -> call.get("wat")).sorted().toList());
+            }
             calls.clear();
             try (var direct = new MCPClient(uri, MCPClient.Transport.STREAMABLE_HTTP,
                     () -> Mono.just(Map.of("Authorization", "Bearer direct-key")))) {
