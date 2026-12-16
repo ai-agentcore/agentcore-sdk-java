@@ -88,6 +88,8 @@ public class QuickStart {
 
 完整示例见 [CloudResources.java](examples/src/main/java/example/CloudResources.java)。
 
+将托管 MCP 服务名称传给 `core.mcp()`，SDK 会自动选择协议。使用 `listTools()` 查看可用工具，使用 `callTool()` 调用工具。
+
 ### 本地调试高代码 Agent
 
 1. 安装 Java SDK `0.1.9` 或更高版本。
@@ -108,9 +110,9 @@ var mcp = core.mcp(
 ).block();
 ```
 
-Header 作用于该客户端的握手、工具发现和工具调用，不是请求级身份上下文。Header 名称大小写不敏感；冲突会报错，不静默覆盖。`Authorization`、平台已配置的 Header 及 MCP 协议保留字段不能被覆盖。
+创建客户端时配置的 Header 会随工具发现和调用请求发送。Header 名称不区分大小写，冲突时 SDK 会报错。`Authorization`、平台已配置的 Header 和 MCP 协议保留字段不可覆盖。
 
-不要修改共享客户端来切换用户身份。SDK 不自动透传入站请求头，固定 Header 也不等于可信身份。直连 MCP 可以通过 Header Provider 提供凭证；stdio 不承载 HTTP Header。
+如需为单次调用传递业务信息，请使用 `callTool(name, args, headers)`，不要修改共享客户端的固定 Header。直连 MCP 可通过 Header Provider 提供凭证，stdio 不支持 HTTP Header。
 
 ### 使用自定义资源
 
@@ -309,10 +311,9 @@ AG-UI 可表达消息边界、工具调用和工具结果。OpenAI Chat Completi
 ## 使用提示
 
 `AgentCoreServer` 将入站 Header 绑定到 Reactor Context 中的 `io.agentcore.runtime.RequestContext`。
-`core.mcp()` 自动读取当前上下文的 `X-AgentCore-Accessor-WAT` 原始值，同一次入站请求内复用
-MCP Session，不同入站请求隔离，请求结束（包括失败或取消）后关闭 Session。已有网关 `Authorization`
-继续保留；直连 MCP 不会自动收到平台 WAT。不要把 Accessor JWT、WAT 或 Matrix ID 配成固定
-MCP Header。自行提供 HTTP 入口时，通过
+调用托管 MCP 时，SDK 会携带当前请求的 `X-AgentCore-Accessor-WAT`，并保留网关的 `Authorization`。不同请求的身份相互隔离。直连 MCP 不会自动携带平台 WAT。不要将 Accessor JWT、WAT 或 Matrix ID 配成固定 Header，也不要将自定义 Header 作为身份验证依据。
+
+自行提供 HTTP 入口时，通过
 `contextWrite(context -> context.put(RequestContext.class, new RequestContext(trustedHeaders)))`
 绑定可信请求 Header；脱离 Reactor 调用链的任务需要显式传播上下文。
 Spring AI 的 `SpringAIEvents.stream` 自动传递工具执行上下文。LangChain4j 使用
@@ -320,11 +321,10 @@ Spring AI 的 `SpringAIEvents.stream` 自动传递工具执行上下文。LangCh
 为 `InvocationParameters`；AgentScope 使用 `AgentScopeEvents.from(context -> agent.streamEvents(input, context))`。
 自行执行框架工具循环时，用 `RequestContext.toolContext(reactorContext)` 填充 Spring AI
 `toolContext`、LangChain4j `InvocationParameters` 或 AgentScope `RuntimeContext`。
-`listTools(Map.of("X-Trace-ID", "..."))`、`callTool(name, args, headers)` 支持逐次传入业务
-Header；HTTP Header supplier 在每次发送请求时求值，不改变 MCP Session。
-身份、Authorization 和协议 Header 不可覆盖。手动管理 `RequestContext` 时，在请求结束后
-订阅 `context.closeAsync()` 释放 Session。
-WAT 兑换、到期恢复和工具权限校验由网关负责，SDK 不会自动重试工具调用。
+
+`listTools(Map.of("X-Trace-ID", "..."))` 和 `callTool(name, args, headers)` 传入的业务 Header 仅对本次操作有效。身份和协议保留字段不可覆盖。
+手动管理 `RequestContext` 时，请在请求结束后订阅 `context.closeAsync()` 释放请求资源。
+WAT 兑换、到期恢复和工具权限校验由网关负责。
 
 - 在应用生命周期内复用 `AgentCore` 及资源客户端，退出时调用 `close()` 或使用 try-with-resources。
 - 模型聊天调用使用 `completion()`，流式调用使用 `stream()`。OpenAI 协议的 Responses 调用使用 `responses()` / `responsesStream()`，支持情况取决于所选模型。
