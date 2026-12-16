@@ -37,7 +37,7 @@
 <dependency>
   <groupId>io.github.ai-agentcore</groupId>
   <artifactId>agentcore-sdk</artifactId>
-  <version>0.1.9</version>
+  <version>0.3.0</version>
 </dependency>
 ```
 

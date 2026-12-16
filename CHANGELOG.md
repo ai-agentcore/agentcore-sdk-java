@@ -1,7 +1,8 @@
 # Release notes
 
-## Unreleased
+## SDK 0.3.0 — 2026-12-16
 
+- 新增原生知识库检索入口 `core.knowledgeBase(knowledgeBaseId)`。
 - 托管 MCP 支持 Modern 协议。Java MCP SDK 已升级到 `io.modelcontextprotocol.sdk:mcp:2.2.1`。如果项目通过直接依赖或 BOM 固定了旧版本，请移除旧版本约束或将 MCP 相关模块统一到 2.2.1。即使只使用旧协议或 stdio，运行时加载 2.0.1 也会导致 `NoClassDefFoundError`。
 
 ## SDK 0.1.9 — 2026-11-19
