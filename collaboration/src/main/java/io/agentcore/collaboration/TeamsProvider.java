@@ -14,7 +14,11 @@ import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
 public final class TeamsProvider {
-    public record Snapshot(String runtimeName, String selfName, String tokenEnv, List<Map<String, Object>> teams) {
+    public record Snapshot(String runtimeName, String selfName, String tokenEnv, List<Map<String, Object>> teams,
+                           String selfMatrixUserId) {
+        public Snapshot(String runtimeName, String selfName, String tokenEnv, List<Map<String, Object>> teams) {
+            this(runtimeName, selfName, tokenEnv, teams, null);
+        }
         public Snapshot { teams = List.copyOf(teams); }
         public boolean workerIn(String teamId) {
             return teams.stream().anyMatch(t -> (teamId == null || teamId.equals(t.get("name")))
@@ -67,7 +71,7 @@ public final class TeamsProvider {
         String runtime = Json.text(Json.object(root.get("metadata")).get("runtimeName"), "runtimeName");
         if (!runtime.equals(self.get("runtimeName"))) throw new IllegalArgumentException("Mismatched runtimeName in teams.yaml");
         String tokenEnv = spec.get("matrix") == null ? null : Json.text(Json.object(spec.get("matrix")).get("tokenEnv"), "matrix.tokenEnv");
-        if (tokenEnv != null) Json.text(self.get("matrixUserId"), "self.matrixUserId");
+        String matrixUserId = tokenEnv == null ? null : Json.text(self.get("matrixUserId"), "self.matrixUserId");
         if (!(spec.get("teams") instanceof List<?> teams)) throw new IllegalArgumentException("teams must be an array");
         var values = teams.stream().map(Json::object).map(Map::copyOf).toList();
         var names = new java.util.HashSet<String>();
@@ -75,7 +79,7 @@ public final class TeamsProvider {
             if (!names.add(Json.text(team.get("name"), "team.name"))) throw new IllegalArgumentException("Duplicate team name");
             Json.text(Json.object(team.get("membership")).get("role"), "membership.role");
         }
-        return new Snapshot(runtime, Json.text(self.get("name"), "self.name"), tokenEnv, values);
+        return new Snapshot(runtime, Json.text(self.get("name"), "self.name"), tokenEnv, values, matrixUserId);
     }
     private static void logIgnored(String source, Throwable error) {
         // Parse errors contain our validation messages, not the YAML document.

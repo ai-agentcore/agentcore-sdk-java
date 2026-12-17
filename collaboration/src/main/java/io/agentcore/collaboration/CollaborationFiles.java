@@ -31,6 +31,22 @@ final class CollaborationFiles {
                 remote, Path.of(remote).getFileName().toString(), contentType, publisher);
         }).subscribeOn(Schedulers.boundedElastic()).flatMap(value -> value);
     }
+    Mono<Map<String, Object>> uploadTask(TeamsProvider.Snapshot snapshot, Map<String, Object> args, boolean fromPath) {
+        return Mono.fromCallable(() -> {
+            String taskId = Json.text(args.get("task_id"), "task_id");
+            String remote = Json.text(args.get("path"), "path");
+            String type = args.get("content_type") == null ? null : Json.text(args.get("content_type"), "content_type");
+            if (!fromPath && !(args.get("content") instanceof String)) throw new IllegalArgumentException("Expected file content");
+            if (!fromPath) return tasks.writeTaskFile(snapshot, taskId, remote, content(args),
+                type == null ? "application/octet-stream" : type);
+            Path source = local(Json.text(args.get("local_path"), "local_path"));
+            if (!Files.isRegularFile(source)) throw new IllegalArgumentException("Expected a workspace file");
+            if (type == null) type = Files.probeContentType(source);
+            return tasks.writeTaskFileFromPath(snapshot, taskId, remote, source, type == null ? "application/octet-stream" : type);
+        }).subscribeOn(Schedulers.boundedElastic())
+            .onErrorMap(IllegalArgumentException.class, error -> Collaboration.invalidArguments())
+            .flatMap(value -> value);
+    }
     Mono<Map<String, Object>> read(TeamsProvider.Snapshot snapshot, String endpoint, String fileRef) {
         return tasks.readFile(snapshot, endpoint + "/content", Map.of("fileRef", fileRef)).map(bytes -> {
             try {

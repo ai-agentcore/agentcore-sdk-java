@@ -8,5 +8,7 @@
     <dependency><groupId>dev.langchain4j</groupId><artifactId>langchain4j</artifactId><version>${langchain4j.version}</version></dependency>
     <dependency><groupId>dev.langchain4j</groupId><artifactId>langchain4j-open-ai</artifactId><version>${langchain4j.version}</version></dependency>
     <dependency><groupId>dev.langchain4j</groupId><artifactId>langchain4j-anthropic</artifactId><version>${langchain4j.version}</version></dependency>
+    <!-- Compile against the default transport without forcing it on consumers using another provider. -->
+    <dependency><groupId>dev.langchain4j</groupId><artifactId>langchain4j-http-client-jdk</artifactId><version>${langchain4j.version}</version><optional>true</optional></dependency>
   </dependencies>
 </project>

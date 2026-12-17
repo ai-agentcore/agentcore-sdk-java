@@ -7,6 +7,8 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.Supplier;
@@ -27,6 +29,54 @@ public final class TaskServiceClient {
     public Mono<Map<String, Object>> request(TeamsProvider.Snapshot teams, String method, String path, Map<String, String> query, Map<String, Object> body, String key) {
         return endpoint(path, query).flatMap(uri -> http.json("Task Service", method, uri,
             () -> headers(teams, key), body, Duration.ofSeconds(30)));
+    }
+    public Mono<Map<String, Object>> getTask(TeamsProvider.Snapshot teams, String taskId) {
+        return request(teams, "GET", "/v1/tasks/" + id(taskId), Map.of(), null, null);
+    }
+    public Mono<Map<String, Object>> startTask(TeamsProvider.Snapshot teams, String taskId, String eventId) {
+        return postTask(teams, taskId, "start", eventId, Map.of());
+    }
+    public Mono<Map<String, Object>> reportTaskProgress(TeamsProvider.Snapshot teams, String taskId,
+            Map<String, Object> content, String eventId) {
+        return postTask(teams, taskId, "events", eventId, Map.of("type", "task_progressed", "content", content));
+    }
+    public Mono<Map<String, Object>> blockTask(TeamsProvider.Snapshot teams, String taskId, String reason,
+            String eventId, Map<String, Object> evidence) {
+        return postTask(teams, taskId, "block", eventId, reasonBody(reason, evidence));
+    }
+    public Mono<Map<String, Object>> failTask(TeamsProvider.Snapshot teams, String taskId, String reason,
+            String eventId, Map<String, Object> evidence) {
+        return postTask(teams, taskId, "fail", eventId, reasonBody(reason, evidence));
+    }
+    private static Map<String, Object> reasonBody(String reason, Map<String, Object> evidence) {
+        var content = new LinkedHashMap<String, Object>();
+        content.put("reason", Json.text(reason, "reason"));
+        if (evidence != null) content.put("evidence", evidence);
+        return Map.of("content", content);
+    }
+    public Mono<Map<String, Object>> submitTaskResult(TeamsProvider.Snapshot teams, String taskId, String summary,
+            List<String> fileRefs, String eventId) {
+        return postTask(teams, taskId, "results", eventId,
+            Map.of("summary", Json.text(summary, "summary"), "fileRefs", List.copyOf(fileRefs)));
+    }
+    private Mono<Map<String, Object>> postTask(TeamsProvider.Snapshot teams, String taskId, String action,
+            String eventId, Map<String, Object> fields) {
+        var body = new LinkedHashMap<>(fields);
+        body.put("relatedRoomMessageId", Json.text(eventId, "eventId"));
+        return request(teams, "POST", "/v1/tasks/" + id(taskId) + "/" + action, Map.of(), body,
+            idempotencyKey("task-" + action, taskId, eventId, body));
+    }
+    public Mono<Map<String, Object>> writeTaskFile(TeamsProvider.Snapshot teams, String taskId, String path,
+            byte[] content, String contentType) {
+        return upload(teams, "/v1/tasks/" + id(taskId) + "/files", path, java.nio.file.Path.of(path).getFileName().toString(),
+            contentType, java.net.http.HttpRequest.BodyPublishers.ofByteArray(content));
+    }
+    public Mono<Map<String, Object>> writeTaskFileFromPath(TeamsProvider.Snapshot teams, String taskId, String path,
+            java.nio.file.Path source, String contentType) {
+        return Mono.fromCallable(() -> java.net.http.HttpRequest.BodyPublishers.ofFile(source))
+            .subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic())
+            .flatMap(body -> upload(teams, "/v1/tasks/" + id(taskId) + "/files", path,
+                source.getFileName().toString(), contentType, body));
     }
     public Mono<byte[]> readFile(TeamsProvider.Snapshot teams, String path, Map<String, String> query) {
         return endpoint(path, query).flatMap(uri -> http.bytes("Task Service file", uri, () -> headers(teams, null)));
