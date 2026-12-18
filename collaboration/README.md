@@ -1,6 +1,6 @@
 # Java 协作模块
 
-`agentcore-collaboration` 是独立 Maven 模块，只依赖基础 `agentcore-sdk`。使用者自行注册协作工具，不要求使用 `AgentCoreServer`，也不会自动启动 Matrix 轮询或替换业务 Agent 的身份。
+`agentcore-collaboration` 是独立 Maven 模块，使用基础 `agentcore-sdk` 和它已经引入的 Jackson。使用者自行注册协作工具，不要求使用 `AgentCoreServer`，也不会自动启动 Matrix 轮询或替换业务 Agent 的身份。
 
 协作能力按白名单开放，需先在 AgentCore 平台开通。安装模块不会自动开通平台协作能力。
 
@@ -24,6 +24,7 @@
 - Direct 任务先调用 `agentteams_get_task` 读取 `taskContent`、`description` 和状态。核对 `executionMode=direct` 和 `assignedTo.userId`。首次分配处于 `pending` 时，先调用 `agentteams_start_task`。
 - 运行中按需调用 `agentteams_report_task_progress`、`agentteams_write_task_file` 和 `agentteams_write_task_file_from_path`。缺少输入时调用 `agentteams_block_task`，遇到不可恢复错误时调用 `agentteams_fail_task`。SDK 不启动后台 Task 心跳。
 - 用 `agentteams_submit_task_result` 提交答案和文件引用。评审退回、恢复或重试时重新读取任务、事件和结果，在 `running` 状态按意见修改并重新提交，无需再次启动。聊天回复无法代替结果提交。
+- `agentteams_list_task_events`、`agentteams_list_results` 和 `agentteams_list_subtasks` 将服务返回的顶层数组放入 `data.items`，空数组对应 `{"ok":true,"data":{"items":[]}}`。若服务返回对象，`data` 保留原有字段和分页信息。
 - 子任务先用 `agentteams_get_subtask` 读取 `description`、`metadata` 和 `specPath`，按返回的 `taskId` 查询父任务。沿用子任务确认、心跳和提交流程，不启动或提交父任务。
 
 ## 注册协作工具

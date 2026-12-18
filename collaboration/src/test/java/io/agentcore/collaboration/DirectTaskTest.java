@@ -12,6 +12,7 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.AfterEach;
@@ -41,6 +42,7 @@ class DirectTaskTest {
         "executionMode", "direct", "assignedTo", Map.of("userId", USER), "status", "pending"));
     private record Request(String route, String key, String body) {}
     private final List<Request> requests = new CopyOnWriteArrayList<>();
+    private final Map<String, String> responses = new ConcurrentHashMap<>();
     private HttpServer server;
     private Collaboration worker;
     private Map<String, Tool> tools;
@@ -75,7 +77,8 @@ class DirectTaskTest {
             String route = e.getRequestMethod() + " " + e.getRequestURI();
             requests.add(new Request(route, e.getRequestHeaders().getFirst("Idempotency-Key"),
                 new String(e.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));
-            byte[] body = (route.equals("GET /v1/tasks/t") ? Json.write(task) : "{\"fileRef\":\"ref\"}").getBytes(StandardCharsets.UTF_8);
+            byte[] body = responses.getOrDefault(route, route.equals("GET /v1/tasks/t") ? Json.write(task)
+                : "{\"fileRef\":\"ref\"}").getBytes(StandardCharsets.UTF_8);
             e.sendResponseHeaders("Bearer secret".equals(e.getRequestHeaders().getFirst("Authorization")) ? 200 : 401, body.length);
             e.getResponseBody().write(body);
             e.close();
@@ -178,6 +181,75 @@ class DirectTaskTest {
         task.put("roomId", "!room");
         task.put("status", "pending");
         write(WORKSPACE, "start_task", Map.of());
+    }
+
+    @Test void historyListsAcceptArraysInTeamAndWorkspaceWithoutReplayingRequests() throws Exception {
+        start(CONFIG.formatted(TEAM));
+        var events = List.of(Map.of("type", "task_failed", "content", Map.of("reason", "MOCK_FAIL_1")),
+            Map.of("type", "task_retried"), Map.of("type", "task_failed", "content", Map.of("reason", "MOCK_FAIL_2")),
+            Map.of("type", "task_retried"));
+        String history = "GET /v1/tasks/t/events?limit=50";
+        String results = "GET /v1/tasks/t/results";
+        responses.put(history, " \n" + Json.write(events));
+        responses.put(results, "[]");
+        for (var context : List.of(LEGACY, WORKSPACE)) {
+            requests.clear();
+            task.put("teamId", context.workspaceTask() ? null : "tm-123");
+            assertEquals(Map.of("ok", true, "data", Map.of("items", events)),
+                call(context, "list_task_events", Map.of("task_id", "t", "limit", 50)));
+            assertEquals(Map.of("ok", true, "data", Map.of("items", List.of())),
+                call(context, "list_results", Map.of("task_id", "t")));
+            assertEquals(context.workspaceTask() ? List.of("GET /v1/tasks/t", history, "GET /v1/tasks/t", results)
+                : List.of(history, results), requests.stream().map(Request::route).toList());
+        }
+    }
+
+    @Test void teamSubtaskListsAndLegacyPageObjectsKeepTheirFields() throws Exception {
+        start(CONFIG.formatted(TEAM));
+        var subtasks = List.of(Map.of("subTaskId", "s", "taskId", "t"));
+        responses.put("GET /v1/sub-tasks?taskId=t", Json.write(subtasks));
+        assertEquals(Map.of("items", subtasks), call(LEGACY, "list_subtasks", Map.of("task_id", "t")).get("data"));
+        var page = Map.of("items", List.of(Map.of("version", 1, "summary", "初稿")), "nextCursor", "next", "total", 2);
+        responses.put("GET /v1/tasks/t/results?subTaskId=s", Json.write(page));
+        assertEquals(page, call(LEGACY, "list_results", Map.of("task_id", "t", "subtask_id", "s")).get("data"));
+        responses.put("GET /v1/tasks/t/results", "  ");
+        assertEquals(Map.of(), call(LEGACY, "list_results", Map.of("task_id", "t")).get("data"));
+    }
+
+    @Test void historyRejectionKeepsTheRequestIdAndNeverLeaksTheBody() throws Exception {
+        start(CONFIG.formatted("[]"));
+        server.createContext("/v1/tasks/t/events", e -> {
+            byte[] body = "{\"code\":\"Denied\",\"message\":\"PRIVATE\"}".getBytes(StandardCharsets.UTF_8);
+            e.getResponseHeaders().set("X-Acs-Request-Id", "req-history");
+            e.getResponseHeaders().set("Content-Type", "application/json");
+            e.sendResponseHeaders(403, body.length);
+            e.getResponseBody().write(body);
+            e.close();
+        });
+        var result = call(WORKSPACE, "list_task_events", Map.of("task_id", "t"));
+        assertEquals(false, result.get("ok"));
+        assertEquals(DENIED, result.get("code"));
+        assertEquals(false, result.get("retryable"));
+        assertTrue(result.get("message").toString().contains("req-history"));
+        assertFalse(result.toString().contains("PRIVATE"));
+    }
+
+    @Test void malformedHistoryIsNeverReportedAsEmptyAndNonListOperationsStayStrict() throws Exception {
+        start(CONFIG.formatted(TEAM));
+        var args = Map.<String, Object>of("task_id", "t");
+        for (String invalid : List.of("[\"PRIVATE\"", "null", "true", "\"PRIVATE\"", "[] {}")) {
+            responses.put("GET /v1/tasks/t/events", invalid);
+            var error = assertThrows(IllegalArgumentException.class, () -> call(LEGACY, "list_task_events", args));
+            assertFalse(error.getMessage().contains("PRIVATE"));
+        }
+        responses.put("GET /v1/tasks/t", "[]");
+        assertThrows(IllegalArgumentException.class, () -> call(LEGACY, "get_task", args));
+        responses.remove("GET /v1/tasks/t");
+        responses.put("POST /v1/tasks/t/results", "[]");
+        task.put("status", "running");
+        assertThrows(IllegalArgumentException.class, () -> call(WORKSPACE, "submit_task_result",
+            Map.of("task_id", "t", "summary", "done")));
+        assertEquals(1, requests.stream().filter(r -> r.route.startsWith("POST ")).count());
     }
 
     @Test void workspaceNeverInheritsTeamMembershipOrRoomFileAccess() throws Exception {

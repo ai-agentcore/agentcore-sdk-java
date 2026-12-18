@@ -1,5 +1,9 @@
 package io.agentcore.collaboration;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import io.agentcore.HttpTransport;
 import io.agentcore.Json;
 import io.agentcore.controlplane.ControlPlane;
@@ -12,10 +16,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import reactor.core.publisher.Mono;
 
 /** Task Service remains authoritative. Uncertain writes are never automatically replayed. */
 public final class TaskServiceClient {
+    private static final Pattern LIST_PATH = Pattern.compile("/v1/(?:sub-tasks|tasks/[^/]+/(?:events|results))");
+    private static final ObjectReader LIST_RESPONSE = new ObjectMapper().readerFor(Object.class)
+        .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private final Supplier<Mono<Map<String, String>>> environment;
     private final Supplier<Mono<String>> matrixTokens;
     private final HttpTransport http = new HttpTransport();
@@ -27,8 +35,25 @@ public final class TaskServiceClient {
         return new MatrixFileClient(environment, snapshot -> headers(snapshot, null), files);
     }
     public Mono<Map<String, Object>> request(TeamsProvider.Snapshot teams, String method, String path, Map<String, String> query, Map<String, Object> body, String key) {
+        // Core 0.1.3 only supports objects in json(). Read the three array endpoints once, using the same auth.
+        if ("GET".equals(method) && body == null && LIST_PATH.matcher(path).matches()) {
+            return endpoint(path, query).flatMap(uri -> http.bytes("Task Service", uri, () -> headers(teams, key)))
+                .map(TaskServiceClient::listResponse);
+        }
         return endpoint(path, query).flatMap(uri -> http.json("Task Service", method, uri,
             () -> headers(teams, key), body, Duration.ofSeconds(30)));
+    }
+    private static Map<String, Object> listResponse(byte[] bytes) {
+        String text = new String(bytes, StandardCharsets.UTF_8);
+        if (text.isBlank()) return Map.of();
+        try {
+            Object value = LIST_RESPONSE.readValue(text);
+            if (value instanceof List<?> items) return Map.of("items", items);
+            return Json.object(value);
+        } catch (JsonProcessingException e) {
+            // Jackson diagnostics can contain the response body.
+            throw new IllegalArgumentException("Invalid JSON list response");
+        }
     }
     public Mono<Map<String, Object>> getTask(TeamsProvider.Snapshot teams, String taskId) {
         return request(teams, "GET", "/v1/tasks/" + id(taskId), Map.of(), null, null);
