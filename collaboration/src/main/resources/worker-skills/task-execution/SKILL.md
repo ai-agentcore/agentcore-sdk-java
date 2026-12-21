@@ -37,9 +37,12 @@ disagree, stop and report the discrepancy. Never poll, repeat a write or start w
 3. For `task_revision_required`, `task_resumed`, `task_retried` or `task_adjustment_requested`,
    re-read the Task, recent `agentteams_list_task_events` and `agentteams_list_results`.
    Continue only in `running` without starting again. The reviewer can be the sender.
-   For revisions, match the latest Result in `revision_required` to the `review_rejected` event
-   by result ID and version. Read the review comment. Use the previous summary and any
-   `fileRefs` to retrieve the relevant deliverables. Apply the changes before resubmitting.
+   For revisions, call `agentteams_list_task_events` with `event_type=review_rejected`.
+   Match `content.resultId` and `content.version` to the latest Result in `revision_required`.
+   Events arrive oldest first (50 per page by default). If a full page has no match, pass its
+   last `eventId` as `cursor` and keep the same filters. Stop at a match or a short page.
+   Read the matching `content.comment`. Use the previous summary and `fileRefs` to retrieve
+   the relevant deliverables. Apply the changes before resubmitting.
    For `fallback_reminder`, check state, events and Results before acting. Never duplicate
    active work or resubmit a Result on the strength of a reminder alone.
 4. Follow the Task content, description and language. Use `agentteams_report_task_progress`

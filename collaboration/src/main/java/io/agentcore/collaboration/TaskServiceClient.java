@@ -11,6 +11,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -86,14 +87,29 @@ public final class TaskServiceClient {
     }
     private Mono<Map<String, Object>> postTask(TeamsProvider.Snapshot teams, String taskId, String action,
             String eventId, Map<String, Object> fields) {
-        var body = new LinkedHashMap<>(fields);
+        // Task Service checks both the key and the request digest. Keep field order stable.
+        var body = orderedFields(fields);
         body.put("relatedRoomMessageId", Json.text(eventId, "eventId"));
         return request(teams, "POST", "/v1/tasks/" + id(taskId) + "/" + action, Map.of(), body,
             idempotencyKey("task-" + action, taskId, eventId, body));
     }
+    private static Map<String, Object> orderedFields(Map<String, Object> fields) {
+        var sorted = new TreeMap<String, Object>();
+        fields.forEach((key, value) -> sorted.put(key, orderedValue(value)));
+        return sorted;
+    }
+    private static Object orderedValue(Object value) {
+        if (value instanceof Map<?, ?>) return orderedFields(Json.object(value));
+        if (value instanceof Object[] array) value = Arrays.asList(array);
+        if (value instanceof List<?> list) return list.stream().map(TaskServiceClient::orderedValue).toList();
+        return value;
+    }
     public Mono<Map<String, Object>> writeTaskFile(TeamsProvider.Snapshot teams, String taskId, String path,
             byte[] content, String contentType) {
-        return upload(teams, "/v1/tasks/" + id(taskId) + "/files", path, java.nio.file.Path.of(path).getFileName().toString(),
+        var filename = java.nio.file.Path.of(path).getFileName();
+        if (filename == null || filename.toString().isBlank())
+            throw new IllegalArgumentException("Task file path must include a filename");
+        return upload(teams, "/v1/tasks/" + id(taskId) + "/files", path, filename.toString(),
             contentType, java.net.http.HttpRequest.BodyPublishers.ofByteArray(content));
     }
     public Mono<Map<String, Object>> writeTaskFileFromPath(TeamsProvider.Snapshot teams, String taskId, String path,

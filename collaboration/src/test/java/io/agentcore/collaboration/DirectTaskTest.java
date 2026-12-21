@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -111,8 +112,9 @@ class DirectTaskTest {
         start(CONFIG.formatted(TEAM));
         assertTrue(worker.composePrompt("Assistant").contains("agentteams_start_task"));
         var skill = worker.skills().block().stream().filter(value -> value.name().equals("task-execution")).findFirst().orElseThrow();
-        for (String marker : List.of("agentteams_get_subtask", "agentteams_get_task", "task_revision_required", "self.matrixUserId"))
-            assertTrue(skill.instruction().contains(marker));
+        for (String marker : List.of("agentteams_get_subtask", "agentteams_get_task", "task_revision_required",
+                "self.matrixUserId", "event_type=review_rejected", "content.resultId", "content.version", "eventId", "cursor"))
+            assertTrue(skill.instruction().contains(marker), marker);
         Files.writeString(workspace.resolve("answer.txt"), "local-answer");
         for (var context : List.of(LEGACY, WORKSPACE)) {
             requests.clear();
@@ -148,6 +150,44 @@ class DirectTaskTest {
                 Map.of("task_id", "t", "file_refs", "bad", "summary", "done")).get("code"));
             assertEquals(8, requests.stream().filter(r -> !r.route.startsWith("GET ")).count());
         }
+    }
+
+    @Test void directProgressUsesStableKeysAndBodiesWithoutReorderingArrays() throws Exception {
+        start(CONFIG.formatted(TEAM));
+        task.put("status", "running");
+        var counts = new LinkedHashMap<String, Object>();
+        counts.put("done", 2);
+        counts.put("total", 3);
+        var reversed = new LinkedHashMap<String, Object>();
+        reversed.put("total", 3);
+        reversed.put("done", 2);
+        for (var context : List.of(LEGACY, WORKSPACE)) {
+            requests.clear();
+            task.put("teamId", context.workspaceTask() ? null : "tm-123");
+            for (var steps : List.of(List.of(counts, "next"), List.of(reversed, "next"),
+                    List.of(Map.of("done", 3, "total", 3), "next"), List.of("next", counts))) {
+                write(context, "report_task_progress", Map.of("content", Map.of("steps", steps)));
+            }
+            var posts = requests.stream().filter(r -> r.route.equals("POST /v1/tasks/t/events")).toList();
+            assertEquals(4, posts.size());
+            assertNotNull(posts.get(0).key);
+            assertEquals(posts.get(0).key, posts.get(1).key);
+            assertEquals(posts.get(0).body, posts.get(1).body);
+            assertEquals(Map.of("steps", List.of(counts, "next")), Json.read(posts.get(0).body).get("content"));
+            assertNotEquals(posts.get(0).key, posts.get(2).key);
+            assertNotEquals(posts.get(0).key, posts.get(3).key);
+        }
+        assertEquals(List.of("total", "done"), List.copyOf(reversed.keySet()));
+    }
+
+    @Test void inlineTaskUploadRejectsRootPathWithoutSendingPut() throws Exception {
+        start(CONFIG.formatted("[]"));
+        task.put("status", "running");
+        var result = call(WORKSPACE, "write_task_file", Map.of("task_id", "t", "path", "/", "content", "text"));
+        assertEquals(false, result.get("ok"));
+        assertEquals("COLLABORATION_ARGUMENT_INVALID", result.get("code"));
+        assertEquals(false, result.get("retryable"));
+        assertEquals(List.of("GET /v1/tasks/t"), requests.stream().map(Request::route).toList());
     }
 
     @Test void teamDirectRequiresTheConfiguredWorkerAndOwningTaskRoom() throws Exception {
