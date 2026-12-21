@@ -6,7 +6,7 @@
 
 协作模块可以独立安装和升级。共有 33 个工具，涵盖团队上下文、任务和子任务、文件、结果与事件历史。工具注册和提示词组合不依赖当前团队状态。普通问候不会触发 SDK 主动查询任务。
 
-> **Direct 功能尚未正式发布。** 协作模块 `0.1.1` 的发行版没有 Direct 任务工具。请使用包含本次修改的源码构建协作模块，本地版本号可能与发行版相同。Java 的协作头解析和 Worker 工具都在本模块内。已有 Team 子任务可以沿用原来的五参数 `CollaborationContext` 和工具调用方式。
+使用 `io.github.ai-agentcore:agentcore-collaboration:0.1.2` 或更高版本接入 Direct 任务。已有 Team 子任务可以沿用原来的五参数 `CollaborationContext` 和工具调用方式。
 
 ## Team 和 Workspace Direct
 
