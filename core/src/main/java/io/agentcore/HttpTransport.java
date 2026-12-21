@@ -83,7 +83,16 @@ public final class HttpTransport {
     public Mono<byte[]> bytes(String operation, URI url, Supplier<Mono<Map<String, String>>> headers) {
         return Mono.defer(headers).flatMap(values -> Mono.fromFuture(() -> client.sendAsync(
             request("GET", url, values, null, Duration.ofSeconds(30)), HttpResponse.BodyHandlers.ofByteArray())))
-            .map(response -> { check(operation, url, response); return response.body(); });
+            .map(response -> {
+                // Preserve service codes and request IDs for JSON errors without decoding successful downloads.
+                if (response.statusCode() >= 300 && response.headers().firstValue("Content-Type")
+                        .map(type -> type.split(";", 2)[0].strip().equalsIgnoreCase("application/json")).orElse(false)) {
+                    check(operation, url, response, new String(response.body(), java.nio.charset.StandardCharsets.UTF_8));
+                } else {
+                    check(operation, url, response);
+                }
+                return response.body();
+            });
     }
 
     /** A multipart upload does not replay on failure. File publishers stream instead of buffering the file. */

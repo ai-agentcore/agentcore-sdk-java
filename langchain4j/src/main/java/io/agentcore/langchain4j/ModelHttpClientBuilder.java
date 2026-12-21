@@ -1,6 +1,7 @@
 package io.agentcore.langchain4j;
 
 import dev.langchain4j.http.client.*;
+import dev.langchain4j.http.client.jdk.JdkHttpClientBuilder;
 import dev.langchain4j.http.client.sse.ServerSentEventListener;
 import dev.langchain4j.http.client.sse.ServerSentEventParser;
 import io.agentcore.model.ModelClient;
@@ -11,9 +12,27 @@ import java.util.concurrent.CompletableFuture;
 
 /** Supply actual credentials at transport time, replacing native provider placeholder headers. */
 final class ModelHttpClientBuilder implements HttpClientBuilder {
-    private final HttpClientBuilder delegate = HttpClientBuilderLoader.loadHttpClientBuilder();
+    private final HttpClientBuilder delegate;
     private final ModelClient model;
-    ModelHttpClientBuilder(ModelClient model) { this.model = model; }
+
+    ModelHttpClientBuilder(ModelClient model) {
+        this(model, HttpClientBuilderLoader.loadHttpClientBuilder());
+    }
+
+    ModelHttpClientBuilder(ModelClient model, HttpClientBuilder delegate) {
+        this.model = model;
+        this.delegate = delegate;
+        // Other providers may exclude the JDK transport entirely. Check the name before linking its class.
+        if ("http".equalsIgnoreCase(model.settings().baseUrl().getScheme())
+                && delegate.getClass().getName().equals("dev.langchain4j.http.client.jdk.JdkHttpClientBuilder")) {
+            // Cleartext model gateways reject the JDK client's default h2c upgrade.
+            var jdk = (JdkHttpClientBuilder) delegate;
+            var builder = jdk.httpClientBuilder();
+            if (builder == null) builder = java.net.http.HttpClient.newBuilder();
+            jdk.httpClientBuilder(builder.version(java.net.http.HttpClient.Version.HTTP_1_1));
+        }
+    }
+
     @Override public Duration connectTimeout() { return delegate.connectTimeout(); }
     @Override public HttpClientBuilder connectTimeout(Duration value) { delegate.connectTimeout(value); return this; }
     @Override public Duration readTimeout() { return delegate.readTimeout(); }

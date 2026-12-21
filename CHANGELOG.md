@@ -1,5 +1,11 @@
 # Release notes
 
+## 未发布
+
+- 修复 Java 协作工具读取任务事件、结果和子任务列表时无法解析顶层 JSON 数组的问题。保留对象响应及分页字段，兼容基础 SDK `0.1.3`。
+- LangChain4j 适配器使用默认 JDK 客户端访问明文 HTTP 模型地址时，固定使用 HTTP/1.1，避免代理拒绝 h2c 升级。HTTPS 仍使用原有协议协商。
+- 协作模块支持 Team 和 Workspace Direct 任务的查询、启动、进度、文件、阻塞、失败与结果提交。保留旧 Team 请求和子任务工具。Workspace 需要平台授权和 Matrix 转发支持。
+
 ## SDK 0.3.0 — 2026-12-16
 
 - 新增原生知识库检索入口 `core.knowledgeBase(knowledgeBaseId)`。
