@@ -25,6 +25,7 @@ import reactor.core.scheduler.Schedulers;
 
 /** Each materialization owns its directory, never a shared mutable content cache. */
 public final class Skills implements AutoCloseable {
+    private static final int MAX_SKILL_ARCHIVE_BYTES = 30 * 1024 * 1024;
     private final io.agentcore.internal.ResourceDefaults resourceDefaults = new io.agentcore.internal.ResourceDefaults();
     private final Supplier<Mono<ControlPlane>> controlPlane;
     private final HttpTransport http;
@@ -74,7 +75,7 @@ public final class Skills implements AutoCloseable {
         });
     }
     private Mono<byte[]> download(URI url) {
-        return ArchiveDownload.get(http, url, 10 * 1024 * 1024);
+        return ArchiveDownload.get(http, url, MAX_SKILL_ARCHIVE_BYTES);
     }
     private synchronized Skill materialize(String name, String version, byte[] archive) throws IOException {
         if (closed) throw new IllegalStateException("Skills client is closed");
@@ -95,10 +96,11 @@ public final class Skills implements AutoCloseable {
         } catch (Exception error) { deleteTree(target); throw error; }
     }
     public static void extract(byte[] bytes, Path target) throws IOException {
-        extract(bytes, target, 10 * 1024 * 1024);
+        extract(bytes, target, MAX_SKILL_ARCHIVE_BYTES);
     }
     public static void extract(byte[] bytes, Path target, int maxBytes) throws IOException {
-        if (bytes.length < 2 || bytes.length > maxBytes) throw new IOException("Invalid resource archive size");
+        if (bytes.length < 2) throw new IOException("Invalid resource archive size");
+        if (bytes.length > maxBytes) throw new IOException("Resource archive exceeds " + maxBytes + " bytes");
         var input = new ByteArrayInputStream(bytes);
         try (ArchiveInputStream<?> archive = bytes[0] == 'P' && bytes[1] == 'K' ? new ZipArchiveInputStream(input)
                 : new TarArchiveInputStream(bytes[0] == 31 && bytes[1] == (byte) 139 ? new GZIPInputStream(input) : input)) {
