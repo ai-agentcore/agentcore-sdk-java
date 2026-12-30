@@ -9,6 +9,8 @@ import io.agentcore.memory.MemoryStore;
 import io.agentcore.model.ModelClient;
 import io.agentcore.skill.Skill;
 import io.agentcore.skill.Skills;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -19,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import org.junit.jupiter.api.AfterEach;
@@ -118,6 +121,59 @@ class ResourceProtocolTest {
         var result = Json.object(tool.call(Map.of("command", "test -f SKILL.md && printf passed")).block(Duration.ofSeconds(5)));
         assertEquals(0, result.get("exit_code")); assertEquals("passed", result.get("stdout"));
     }
+    private static byte[] skillZip(int size, boolean stored) throws IOException {
+        var output = new ByteArrayOutputStream();
+        try (var zip = new ZipOutputStream(output)) {
+            zip.putNextEntry(new ZipEntry("SKILL.md"));
+            zip.write('x');
+            var entry = new ZipEntry("data");
+            byte[] data = new byte[size];
+            if (stored) {
+                var crc = new CRC32();
+                crc.update(data);
+                entry.setMethod(ZipEntry.STORED);
+                entry.setSize(size);
+                entry.setCrc(crc.getValue());
+            }
+            zip.putNextEntry(entry);
+            zip.write(data);
+        }
+        return output.toByteArray();
+    }
+
+    @Test void chunkedSkillDownloadAndExtractionAcceptThirtyMiB() throws Exception {
+        int size = 30 * 1024 * 1024 - skillZip(0, true).length;
+        byte[] archive = skillZip(size, true);
+        server.createContext("/workspaces", exchange -> {
+            byte[] response = ("{\"data\":\"" + endpoint + "/archive\"}").getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        var calls = new AtomicInteger();
+        server.createContext("/archive", exchange -> {
+            exchange.sendResponseHeaders(200, 0);
+            try (var body = exchange.getResponseBody()) {
+                body.write(archive);
+                if (calls.incrementAndGet() > 1) body.write(0);
+            }
+        });
+        try (var core = AgentCore.builder().workspaceId("ws-unit").regionId("region-unit").controlPlaneEndpoint(endpoint)
+                .accessKeyCredential(new AccessKeyCredential("test-ak", "test-sk")).build()) {
+            var skill = core.skills().load("test", "v1").block();
+            assertEquals(size, Files.size(skill.root().resolve("data")));
+            var error = assertThrows(IllegalArgumentException.class, () -> core.skills().load("test", "v2").block());
+            assertTrue(error.getMessage().contains("30 MiB"));
+        }
+    }
+
+    @Test void expandedSkillLimitCountsAllEntries() throws IOException {
+        int limit = 50 * 1024 * 1024;
+        Skills.extract(skillZip(limit - 1, false), temporary.resolve("valid"));
+        var error = assertThrows(IOException.class, () -> Skills.extract(skillZip(limit, false), temporary.resolve("oversized")));
+        assertTrue(error.getMessage().contains("50 MiB"));
+    }
+
     @Test void multipleSkillsUseOneToolSetAndTheSelectedWorkingDirectory() throws Exception {
         var skills = new java.util.ArrayList<Skill>();
         for (String name : List.of("first", "second")) {
